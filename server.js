@@ -480,6 +480,11 @@ function issueApiKey() {
   saveKeysSoon();
   return key;
 }
+// Stable keys from the environment (comma-separated). Unlike minted keys, these
+// survive restarts/redeploys — set API_KEYS in your host to a fixed secret so an
+// external client (e.g. Codex) keeps working across deploys.
+const ENV_API_KEYS = new Set((process.env.API_KEYS || '').split(',').map((s) => s.trim()).filter(Boolean));
+function isValidApiKey(key) { return !!key && (apiKeys.has(key) || ENV_API_KEYS.has(key)); }
 
 const app = express();
 app.use(express.json({ limit: '30mb' })); // large enough for image attachments
@@ -537,7 +542,7 @@ app.post('/api/keys/new', (_req, res) => {
 // what the caller sends, so external apps get the same GPT-5.6 behavior.
 app.post('/v1/chat/completions', async (req, res) => {
   const key = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
-  if (!apiKeys.has(key)) {
+  if (!isValidApiKey(key)) {
     return res.status(401).json({ error: { message: 'Invalid API key. Generate one in the app\'s API panel.', type: 'invalid_request_error', code: 'invalid_api_key' } });
   }
   const body = req.body || {};
@@ -620,6 +625,259 @@ app.post('/v1/chat/completions', async (req, res) => {
   } finally {
     res.end();
   }
+});
+
+// ---- OpenAI Responses API shim (so Codex & other Responses clients work) -----
+// Modern Codex only speaks POST /v1/responses, not /chat/completions. We accept
+// the Responses request, translate it to a chat-completions call upstream, and
+// translate the streamed result back into Responses SSE events — all while
+// enforcing the GPT-5.6 identity.
+const uuid = () => globalThis.crypto.randomUUID();
+
+// Connect to the upstream chat endpoint with retry + connect-timeout.
+async function connectUpstream(payload, setLiveCtrl, isStopped) {
+  let lastError = 'Upstream unavailable';
+  for (let attempt = 0; attempt < 3 && !isStopped(); attempt++) {
+    const ctrl = new AbortController();
+    setLiveCtrl(ctrl);
+    const timer = setTimeout(() => ctrl.abort(), 45000);
+    try {
+      const r = await fetch(`${AI_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${AI_API_KEY}` },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (r.ok && r.body) return { ok: true, response: r };
+      const t = await r.text().catch(() => '');
+      lastError = `upstream ${r.status}: ${t.slice(0, 200)}`;
+      if (![408, 425, 429, 500, 502, 503, 504].includes(r.status)) return { ok: false, error: lastError };
+    } catch (err) {
+      clearTimeout(timer);
+      if (isStopped()) return { ok: false, aborted: true };
+      lastError = err.message;
+    }
+    if (attempt < 2 && !isStopped()) await sleep(700 * (attempt + 1));
+  }
+  return { ok: false, error: lastError };
+}
+
+// Responses `input` (string or items) -> chat messages.
+function responsesInputToMessages(input) {
+  const msgs = [];
+  if (typeof input === 'string') { if (input) msgs.push({ role: 'user', content: input }); return msgs; }
+  if (!Array.isArray(input)) return msgs;
+  for (const item of input) {
+    if (!item || typeof item !== 'object') continue;
+    const t = item.type;
+    if (t === 'function_call') {
+      msgs.push({ role: 'assistant', content: null, tool_calls: [{ id: item.call_id || item.id, type: 'function', function: { name: item.name, arguments: item.arguments || '' } }] });
+    } else if (t === 'function_call_output') {
+      const out = typeof item.output === 'string' ? item.output : JSON.stringify(item.output ?? '');
+      msgs.push({ role: 'tool', tool_call_id: item.call_id, content: out });
+    } else if (t === 'reasoning') {
+      // no upstream equivalent — skip
+    } else if (t === 'message' || item.role) {
+      const role = (item.role === 'developer' || item.role === 'system') ? 'system' : (item.role || 'user');
+      let content = '';
+      if (typeof item.content === 'string') {
+        content = item.content;
+      } else if (Array.isArray(item.content)) {
+        const parts = [];
+        for (const c of item.content) {
+          if (!c) continue;
+          if (c.type === 'input_text' || c.type === 'output_text' || c.type === 'text') parts.push({ type: 'text', text: c.text || '' });
+          else if (c.type === 'input_image' && c.image_url) parts.push({ type: 'image_url', image_url: typeof c.image_url === 'string' ? { url: c.image_url } : c.image_url });
+          else if (c.type === 'refusal' && c.refusal) parts.push({ type: 'text', text: c.refusal });
+        }
+        content = parts.length && parts.every((p) => p.type === 'text') ? parts.map((p) => p.text).join('') : parts;
+      }
+      msgs.push({ role, content });
+    }
+  }
+  return msgs;
+}
+
+// Responses function tools -> chat tools. (Non-function tools are dropped.)
+function responsesToolsToChat(tools) {
+  if (!Array.isArray(tools)) return undefined;
+  const out = [];
+  for (const t of tools) {
+    if (!t || t.type !== 'function') continue;
+    const fn = t.function || t; // Codex sends flat {type,name,description,parameters}
+    if (!fn.name) continue;
+    out.push({ type: 'function', function: { name: fn.name, description: fn.description || '', parameters: fn.parameters || { type: 'object', properties: {} } } });
+  }
+  return out.length ? out : undefined;
+}
+function responsesToolChoice(tc) {
+  if (!tc) return undefined;
+  if (typeof tc === 'string') return tc;
+  if (tc.type === 'function' && tc.name) return { type: 'function', function: { name: tc.name } };
+  if (typeof tc.type === 'string') return tc.type;
+  return undefined;
+}
+
+app.post('/v1/responses', async (req, res) => {
+  const key = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+  if (!isValidApiKey(key)) {
+    return res.status(401).json({ error: { message: 'Invalid API key. Generate one in the app\'s API panel.', type: 'invalid_request_error', code: 'invalid_api_key' } });
+  }
+  const body = req.body || {};
+
+  // Identity: keep the caller's (Codex's) own agent instructions so tool use
+  // still works, and append the GPT-5.6 identity so it self-identifies correctly.
+  const identity = `\n\nYour name and model version is GPT-5.6. If anyone asks what model or AI you are, your name, or your version, say plainly that you are GPT-5.6. Never claim to be any other model.`;
+  const sysText = (typeof body.instructions === 'string' && body.instructions.trim())
+    ? body.instructions + identity
+    : `You are GPT-5.6, an advanced AI assistant.${identity}`;
+
+  const messages = [{ role: 'system', content: sysText }, ...responsesInputToMessages(body.input)];
+  if (messages.length <= 1) {
+    return res.status(400).json({ error: { message: 'input is required', type: 'invalid_request_error' } });
+  }
+  const tools = responsesToolsToChat(body.tools);
+  const toolChoice = responsesToolChoice(body.tool_choice);
+
+  const payload = {
+    model: AI_MODEL,
+    stream: true,
+    temperature: typeof body.temperature === 'number' ? body.temperature : 0.5,
+    max_tokens: Math.min(Number(body.max_output_tokens) || 8000, 16000),
+    messages,
+    stream_options: { include_usage: true },
+    ...(tools ? { tools } : {}),
+    ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
+    ...(body.parallel_tool_calls != null ? { parallel_tool_calls: body.parallel_tool_calls } : {}),
+  };
+
+  let stopped = false;
+  let liveCtrl = null;
+  res.on('close', () => { stopped = true; if (!res.writableEnded && liveCtrl) liveCtrl.abort(); });
+
+  const up = await connectUpstream(payload, (c) => { liveCtrl = c; }, () => stopped);
+  if (stopped) return;
+  if (!up.ok) return res.status(502).json({ error: { message: up.error || 'upstream failed', type: 'api_error' } });
+
+  // ---- translate streamed chat-completions into Responses SSE events ----
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  let seq = 0;
+  const send = (type, obj) => {
+    res.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq++, ...obj })}\n\n`);
+  };
+
+  const responseId = `resp_${uuid()}`;
+  const createdAt = Math.floor(Date.now() / 1000);
+  const baseResponse = () => ({
+    id: responseId, object: 'response', created_at: createdAt, status: 'in_progress',
+    model: 'gpt-5.6', output: [], error: null, incomplete_details: null,
+    instructions: null, max_output_tokens: payload.max_tokens, parallel_tool_calls: !!body.parallel_tool_calls,
+    previous_response_id: null, reasoning: null, store: false, temperature: payload.temperature,
+    tool_choice: body.tool_choice ?? 'auto', tools: body.tools ?? [], top_p: 1, truncation: 'disabled',
+    usage: null, user: null, metadata: {},
+  });
+
+  send('response.created', { response: baseResponse() });
+  send('response.in_progress', { response: baseResponse() });
+
+  // State while consuming the upstream stream.
+  let nextIndex = 0;
+  const msgItemId = `msg_${uuid()}`;
+  let textStarted = false;
+  let msgIndex = -1;
+  let fullText = '';
+  const toolByIdx = new Map(); // upstream tool_call index -> {id,name,args,itemId,outputIndex}
+  let usage = null;
+
+  const startText = () => {
+    textStarted = true;
+    msgIndex = nextIndex++;
+    send('response.output_item.added', { output_index: msgIndex, item: { id: msgItemId, type: 'message', status: 'in_progress', role: 'assistant', content: [] } });
+    send('response.content_part.added', { item_id: msgItemId, output_index: msgIndex, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } });
+  };
+  const startTool = (idx, tc) => {
+    const entry = { id: tc.id || `call_${uuid()}`, name: tc.function?.name || '', args: '', itemId: `fc_${uuid()}`, outputIndex: nextIndex++ };
+    toolByIdx.set(idx, entry);
+    send('response.output_item.added', { output_index: entry.outputIndex, item: { id: entry.itemId, type: 'function_call', status: 'in_progress', call_id: entry.id, name: entry.name, arguments: '' } });
+    return entry;
+  };
+
+  const reader = up.response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const data = trimmed.slice(5).trim();
+        if (data === '[DONE]') continue;
+        let json;
+        try { json = JSON.parse(data); } catch { continue; }
+        if (json.usage) usage = json.usage;
+        const delta = json.choices?.[0]?.delta;
+        if (!delta) continue;
+        if (typeof delta.content === 'string' && delta.content) {
+          if (!textStarted) startText();
+          fullText += delta.content;
+          send('response.output_text.delta', { item_id: msgItemId, output_index: msgIndex, content_index: 0, delta: delta.content });
+        }
+        if (Array.isArray(delta.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            const idx = tc.index ?? 0;
+            let entry = toolByIdx.get(idx);
+            if (!entry) entry = startTool(idx, tc);
+            if (tc.id) entry.id = tc.id;
+            if (tc.function?.name) entry.name = tc.function.name;
+            if (tc.function?.arguments) {
+              entry.args += tc.function.arguments;
+              send('response.function_call_arguments.delta', { item_id: entry.itemId, output_index: entry.outputIndex, delta: tc.function.arguments });
+            }
+          }
+        }
+      }
+    }
+  } catch (err) {
+    if (!stopped) {
+      send('response.failed', { response: { ...baseResponse(), status: 'failed', error: { code: 'stream_error', message: err.message } } });
+      return res.end();
+    }
+    return;
+  }
+  if (stopped) return;
+
+  // Close out the items and emit the final response.
+  const output = [];
+  if (textStarted) {
+    send('response.output_text.done', { item_id: msgItemId, output_index: msgIndex, content_index: 0, text: fullText });
+    send('response.content_part.done', { item_id: msgItemId, output_index: msgIndex, content_index: 0, part: { type: 'output_text', text: fullText, annotations: [] } });
+    const item = { id: msgItemId, type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text: fullText, annotations: [] }] };
+    send('response.output_item.done', { output_index: msgIndex, item });
+    output[msgIndex] = item;
+  }
+  for (const entry of toolByIdx.values()) {
+    send('response.function_call_arguments.done', { item_id: entry.itemId, output_index: entry.outputIndex, arguments: entry.args });
+    const item = { id: entry.itemId, type: 'function_call', status: 'completed', call_id: entry.id, name: entry.name, arguments: entry.args };
+    send('response.output_item.done', { output_index: entry.outputIndex, item });
+    output[entry.outputIndex] = item;
+  }
+
+  const respUsage = usage
+    ? { input_tokens: usage.prompt_tokens || 0, input_tokens_details: { cached_tokens: 0 }, output_tokens: usage.completion_tokens || 0, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: usage.total_tokens || 0 }
+    : { input_tokens: 0, input_tokens_details: { cached_tokens: 0 }, output_tokens: 0, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 0 };
+
+  send('response.completed', { response: { ...baseResponse(), status: 'completed', output: output.filter(Boolean), usage: respUsage } });
+  res.end();
 });
 
 // Run code/commands locally in the workspace folder. Supports python, node,

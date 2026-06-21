@@ -77,10 +77,32 @@ curl https://YOUR-HOST/v1/chat/completions \
   -d '{"model":"gpt-5.6","messages":[{"role":"user","content":"Who are you?"}]}'
 ```
 
-Endpoints: `POST /v1/chat/completions` (key-authed, supports `stream`), `POST /api/keys/new`
-(mint a key), `GET /api/access` (base URL + model). Keys are stored in `apikeys.json`
-(gitignored) so they persist and can be reused by anyone you share them with. Note: all
-issued keys draw on this server's single upstream quota.
+Endpoints: `POST /v1/chat/completions` and `POST /v1/responses` (both key-authed, support
+`stream`), `POST /api/keys/new` (mint a key), `GET /api/access` (base URL + model). Minted
+keys live in `apikeys.json` (gitignored). For a key that survives restarts/redeploys, set
+`API_KEYS=<your-secret>` (comma-separated) in the environment. All keys draw on this
+server's single upstream quota.
+
+### Codex CLI
+
+Modern Codex speaks the **Responses API** (`/v1/responses`), which this server implements
+and translates to the upstream chat model — with the GPT-5.6 identity preserved. Add to
+`~/.codex/config.toml`:
+
+```toml
+model = "gpt-5.6"
+model_provider = "freeai"
+
+[model_providers.freeai]
+name = "Free AI GPT-5.6"
+base_url = "https://YOUR-HOST/v1"
+env_key = "FREEAI_API_KEY"
+wire_api = "responses"
+```
+
+Set `FREEAI_API_KEY` to a key from the app's 🔑 API panel (or your `API_KEYS` secret), then
+run `codex`. The "Model metadata for gpt-5.6 not found" line is a harmless warning. Agentic
+tool use depends on the upstream model supporting function calling.
 
 ## Deploy (GitHub + Render)
 

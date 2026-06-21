@@ -27,3 +27,6 @@ services:
         value: "1000"
       - key: IMAGE_COST
         value: "200"
+      - key: API_KEYS
+        sync: false            # optional: a fixed key (or comma-list) for API/Codex
+                               # that survives redeploys. e.g. sk-gpt56-mystablekey
