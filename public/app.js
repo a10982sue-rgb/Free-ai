@@ -39,6 +39,53 @@ async function refreshCredits() {
 }
 refreshCredits();
 
+// --- limited mode / site access key ----------------------------------------
+// When the site is "limited", the chat & tools require a valid API key (sent as
+// the x-fa-key header). The user pastes/generates one in the 🔑 API panel.
+const limitedBanner = document.getElementById('limitedBanner');
+let siteKey = localStorage.getItem('fa_site_key') || '';
+let limited = false;
+let keyValid = false;
+
+// Attach the site key to outgoing requests so gated endpoints accept them.
+function authHeaders(base = {}) { return siteKey ? { ...base, 'x-fa-key': siteKey } : base; }
+window.faAuthHeaders = authHeaders; // used by studio.js too
+
+async function checkKey(k) {
+  if (!k) return false;
+  try {
+    const r = await fetch('/api/keys/check', { headers: { 'x-fa-key': k } });
+    const j = await r.json();
+    return !!j.valid;
+  } catch { return false; }
+}
+
+function gateBlocked() { return limited && !keyValid; }
+
+function updateGate() {
+  const blocked = gateBlocked();
+  if (limitedBanner) limitedBanner.hidden = !blocked;
+  sendBtn.disabled = blocked || busy;
+  input.disabled = blocked || busy;
+  input.placeholder = blocked
+    ? 'The website is having issues — enter an API key to chat (🔑 API)…'
+    : 'Message GPT-5.6…';
+}
+
+// Called by the API panel when the user generates/pastes a key to use here.
+window.applySiteKey = async function (k) {
+  k = (k || '').trim();
+  const ok = await checkKey(k);
+  if (ok) { siteKey = k; localStorage.setItem('fa_site_key', k); keyValid = true; updateGate(); }
+  return ok;
+};
+
+(async function initGate() {
+  try { const r = await fetch('/api/status'); limited = !!(await r.json()).limited; } catch { /* ignore */ }
+  if (siteKey) keyValid = await checkKey(siteKey);
+  updateGate();
+})();
+
 // --- helpers ---------------------------------------------------------------
 
 function escapeHtml(s) {
@@ -130,7 +177,7 @@ async function runPythonBlock(code, pre, btn) {
   try {
     const r = await fetch('/api/run/python', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ code }),
     });
     const j = await r.json();
@@ -223,8 +270,9 @@ function autoGrow() {
 
 function setBusy(state) {
   busy = state;
-  sendBtn.disabled = state;
-  input.disabled = state;
+  const blocked = state || gateBlocked();
+  sendBtn.disabled = blocked;
+  input.disabled = blocked;
 }
 
 // --- attachments -----------------------------------------------------------
@@ -379,7 +427,7 @@ async function processImageMarkers(contentEl, text) {
     try {
       const r = await fetch('/api/image', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           prompt,
           aspect_ratio: '1:1',
@@ -440,7 +488,7 @@ async function runToolBlock(block, contentEl) {
   try {
     const r = await fetch('/api/run', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ language: block.lang, code: block.code }),
     });
     const j = await r.json();
@@ -497,11 +545,12 @@ async function runTurn(round) {
   try {
     const resp = await fetch('/api/chat', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ messages, mode }),
     });
     if (!resp.ok) {
       const err = await resp.json().catch(() => ({}));
+      if (err.limited) { keyValid = false; updateGate(); }
       throw new Error(err.error || `Request failed (${resp.status})`);
     }
     const reader = resp.body.getReader();

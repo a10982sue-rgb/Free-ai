@@ -554,6 +554,21 @@ body {
 .run-file:hover { border-color: var(--accent); box-shadow: 0 0 10px var(--accent-glow); }
 .run-file-size { color: #8a909a; font-size: 11px; }
 
+/* Limited-mode banner */
+.limited-banner {
+  display: flex; align-items: center; justify-content: center; gap: 16px; flex-wrap: wrap;
+  padding: 12px 16px; background: rgba(255, 176, 32, .12);
+  border-bottom: 1px solid rgba(255, 176, 32, .35); color: #ffd591;
+  font-size: 14px; font-weight: 500;
+}
+.limited-banner .primary-btn { padding: 7px 14px; }
+
+/* "Use a key here" status line */
+.api-use-here { border-top: 1px solid var(--border); padding-top: 14px; }
+.api-use-status { font-size: 12.5px; margin-top: 8px; min-height: 16px; color: #8a909a; }
+.api-use-status.ok { color: #5fd38a; }
+.api-use-status.err { color: #ff7a7a; }
+
 /* API access panel */
 .api-field { margin: 0 0 14px; }
 .api-field > label {

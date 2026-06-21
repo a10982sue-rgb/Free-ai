@@ -81,9 +81,10 @@
     let done = 0;
     const total = animations.length * perAnim;
     try {
+      const baseHeaders = { 'Content-Type': 'application/json' };
       const resp = await fetch('/api/sprites', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: window.faAuthHeaders ? window.faAuthHeaders(baseHeaders) : baseHeaders,
         body: JSON.stringify({ character, animations, frames: perAnim, resolution }),
       });
       if (!resp.ok || !resp.body) {

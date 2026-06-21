@@ -7,10 +7,14 @@
   const openBtn = $('apiBtn');
   const openLink = $('apiLink');
   const closeBtn = $('apiClose');
+  const openBannerBtn = $('limitedBannerBtn');
   const baseUrlEl = $('apiBaseUrl');
   const keyEl = $('apiKey');
   const snippetEl = $('apiSnippet');
   const regenBtn = $('apiRegen');
+  const useKeyEl = $('apiUseKey');
+  const useBtn = $('apiUseBtn');
+  const useStatus = $('apiUseStatus');
 
   let baseUrl = '';
   let apiKey = '';
@@ -57,11 +61,31 @@ print(r.choices[0].message.content)`;
       const j = await r.json();
       apiKey = j.key || '';
       keyEl.value = apiKey || 'Failed to generate';
+      // Pre-fill the "use here" box so a fresh key unlocks the site in one click.
+      if (apiKey && useKeyEl && !useKeyEl.value.trim()) useKeyEl.value = apiKey;
     } catch {
       keyEl.value = 'Failed to generate';
     } finally {
       regenBtn.disabled = false;
       updateSnippet();
+    }
+  }
+
+  // Apply a key to THIS website (unlock the gated chat). Uses applySiteKey from app.js.
+  async function useHere() {
+    const k = (useKeyEl.value || apiKey || '').trim();
+    if (!k) { useStatus.textContent = 'Enter or generate a key first.'; useStatus.className = 'api-use-status err'; return; }
+    useBtn.disabled = true;
+    useStatus.textContent = 'Checking…'; useStatus.className = 'api-use-status';
+    const ok = window.applySiteKey ? await window.applySiteKey(k) : false;
+    useBtn.disabled = false;
+    if (ok) {
+      useStatus.textContent = '✓ Key accepted — the website is unlocked.';
+      useStatus.className = 'api-use-status ok';
+      setTimeout(closeApi, 900);
+    } else {
+      useStatus.textContent = '✗ That key is not valid on this server.';
+      useStatus.className = 'api-use-status err';
     }
   }
 
@@ -75,10 +99,13 @@ print(r.choices[0].message.content)`;
 
   openBtn?.addEventListener('click', openApi);
   openLink?.addEventListener('click', (e) => { e.preventDefault(); openApi(); });
+  openBannerBtn?.addEventListener('click', openApi);
   closeBtn.addEventListener('click', closeApi);
   modal.addEventListener('click', (e) => { if (e.target === modal) closeApi(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.hidden) closeApi(); });
   regenBtn.addEventListener('click', generateKey);
+  useBtn?.addEventListener('click', useHere);
+  useKeyEl?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); useHere(); } });
 
   // Copy buttons (data-copy points at an input id).
   document.querySelectorAll('#apiModal [data-copy]').forEach((btn) => {

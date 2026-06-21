@@ -31,6 +31,11 @@
       </div>
     </header>
 
+    <div id="limitedBanner" class="limited-banner" hidden>
+      <span class="limited-banner-text">⚠️ The website is currently having issues. Please use an API key to continue.</span>
+      <button id="limitedBannerBtn" class="primary-btn">🔑 Enter an API key</button>
+    </div>
+
     <main id="thread" class="thread">
       <div class="welcome">
         <h1>Free AI</h1>
@@ -234,6 +239,15 @@
         </div>
 
         <p class="bench-note">Keys are generated on the spot and stored server-side, so the same key keeps working and other people can use it too. Each call runs with the full GPT-5.6 tuning + identity. Heads-up: every key shares this server's upstream quota.</p>
+
+        <div class="api-field api-use-here">
+          <label>Use a key on this website <span class="api-hint">— unlocks the chat here</span></label>
+          <div class="api-copy-row">
+            <input id="apiUseKey" type="text" placeholder="paste a key, or use the one above" />
+            <button id="apiUseBtn" class="primary-btn">Use here</button>
+          </div>
+          <div id="apiUseStatus" class="api-use-status"></div>
+        </div>
 
         <div class="api-field">
           <label>Quick start</label>
