@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Free AI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo">◆</span>
+        <span class="brand-name">Free AI</span>
+        <span class="badge">GPT-5.6</span>
+      </div>
+      <div class="topbar-right">
+        <span id="credits" class="credits" title="In-app credits — each generated image costs 200">⬡ <b id="creditsVal">…</b></span>
+        <div id="modeSwitch" class="mode-switch" role="group" aria-label="Thinking mode">
+          <button class="mode-btn" data-mode="fast" title="Quick, direct answers">⚡ Fast</button>
+          <button class="mode-btn is-active" data-mode="balanced" title="Careful but efficient">⚖ Balanced</button>
+          <button class="mode-btn" data-mode="deep" title="Maximum reasoning, shows its work">🧠 Deep</button>
+        </div>
+        <button id="studioBtn" class="ghost-btn" title="Sprite Studio & HTML game preview">🎮 Studio</button>
+        <button id="benchBtn" class="ghost-btn" title="Run a live head-to-head benchmark">📊 Benchmarks</button>
+        <button id="apiBtn" class="ghost-btn" title="Use GPT-5.6 from your own code">🔑 API</button>
+        <button id="newChat" class="ghost-btn" title="New chat">New chat</button>
+      </div>
+    </header>
+
+    <main id="thread" class="thread">
+      <div class="welcome">
+        <h1>Free AI</h1>
+        <p>GPT-5.6 — tuned for sharper thinking, fewer mistakes, and honest answers.</p>
+        <div class="suggestions">
+          <button class="chip">Explain a concept simply</button>
+          <button class="chip">Help me debug some code</button>
+          <button class="chip">Plan a project step by step</button>
+          <button class="chip">Brainstorm ideas with me</button>
+        </div>
+      </div>
+    </main>
+
+    <footer class="composer">
+      <div id="attachStrip" class="attach-strip" hidden></div>
+      <form id="form" class="input-wrap">
+        <button id="attachBtn" type="button" class="attach-btn" aria-label="Attach files" title="Attach images or text files">
+          <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M16.5 6.5 8.9 14a2 2 0 1 0 2.8 2.8l7.2-7.2a4 4 0 1 0-5.7-5.7L5.6 11.4a6 6 0 1 0 8.5 8.5l6.4-6.4-1.4-1.4-6.4 6.4a4 4 0 1 1-5.7-5.7l7.6-7.6a2 2 0 1 1 2.8 2.8L11 14.8a.5.5 0 0 1-.7-.7L17.9 7.9z"/></svg>
+        </button>
+        <input id="fileInput" type="file" multiple accept="image/*,.txt,.md,.json,.csv,.js,.py,.html,.css,.ts,.log" hidden />
+        <textarea id="input" rows="1" placeholder="Message Free AI…" autocomplete="off"></textarea>
+        <button id="send" type="submit" aria-label="Send" class="send-btn">
+          <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M3 11.5 21 3l-8.5 18-2.2-7.3L3 11.5Z"/></svg>
+        </button>
+      </form>
+      <p class="disclaimer">GPT-5.6 can make mistakes. Verify important information. ·
+        <a id="apiLink" href="#" title="Use GPT-5.6 from your own code">🔑 Get an API key</a>
+      </p>
+    </footer>
+  </div>
+
+  <!-- Benchmark modal -->
+  <div id="benchModal" class="modal-overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="benchTitle">
+      <header class="modal-head">
+        <div>
+          <h2 id="benchTitle">Live Benchmark</h2>
+          <p class="modal-sub">GPT-5.5 vs GPT-5.6 — same engine, plain prompt against the GPT-5.6 tuning, head-to-head right now.</p>
+        </div>
+        <button id="benchClose" class="icon-btn" aria-label="Close">✕</button>
+      </header>
+
+      <div class="modal-body">
+        <p class="bench-note">
+          Each task is run twice on the same engine: once with a plain assistant prompt
+          (labelled <em>GPT-5.5</em>) and once with the GPT-5.6 tuning in Deep mode (<em>GPT-5.6</em>).
+          Questions are word/reasoning/writing problems (no arithmetic). Answers are auto-graded for
+          correctness, and an independent AI judge rates each one <strong>1–10</strong> for overall quality
+          &amp; writing. The big number below is the average rating. Real, live runs — results vary each time.
+        </p>
+
+        <div class="bench-controls">
+          <button id="benchRun" class="primary-btn">Run benchmark</button>
+          <span id="benchStatus" class="bench-status"></span>
+        </div>
+
+        <div id="benchScore" class="scoreboard" hidden>
+          <div class="score-card normal">
+            <span class="score-label">GPT-5.5</span>
+            <span class="score-value" id="scoreNormal">–</span>
+            <span class="score-meta" id="metaNormal"></span>
+          </div>
+          <div class="score-vs">vs</div>
+          <div class="score-card over">
+            <span class="score-label">GPT-5.6</span>
+            <span class="score-value" id="scoreOver">–</span>
+            <span class="score-meta" id="metaOver"></span>
+          </div>
+        </div>
+
+        <div id="benchResults" class="bench-results"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Studio modal: sprite generation + HTML/game preview -->
+  <div id="studioModal" class="modal-overlay" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="studioTitle">
+      <header class="modal-head">
+        <div>
+          <h2 id="studioTitle">Studio</h2>
+          <p class="modal-sub">Generate game sprites with nano-banana-2, animate them, and preview HTML games.</p>
+        </div>
+        <button id="studioClose" class="icon-btn" aria-label="Close">✕</button>
+      </header>
+
+      <div class="tabs">
+        <button class="tab is-active" data-tab="sprites">🧍 Sprite Studio</button>
+        <button class="tab" data-tab="preview">▶ HTML Preview</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Sprite Studio tab -->
+        <section class="tab-panel" data-panel="sprites">
+          <div class="sprite-form">
+            <label class="field">
+              <span>Character description</span>
+              <input id="spChar" type="text" placeholder="e.g. a cute green slime monster, pixel art" />
+            </label>
+            <div class="field-row">
+              <div class="field">
+                <span>Animations</span>
+                <div id="spAnims" class="checks">
+                  <label><input type="checkbox" value="idle" checked> Idle</label>
+                  <label><input type="checkbox" value="walk" checked> Walk</label>
+                  <label><input type="checkbox" value="run"> Run</label>
+                  <label><input type="checkbox" value="jump"> Jump</label>
+                  <label><input type="checkbox" value="attack"> Attack</label>
+                </div>
+              </div>
+              <label class="field narrow">
+                <span>Frames / anim: <b id="spFramesVal">4</b></span>
+                <input id="spFrames" type="range" min="1" max="8" value="4" />
+              </label>
+              <label class="field narrow">
+                <span>Resolution</span>
+                <select id="spRes"><option>1K</option><option>2K</option></select>
+              </label>
+            </div>
+            <div class="sprite-actions">
+              <button id="spGenerate" class="primary-btn">Generate sprites</button>
+              <span id="spStatus" class="bench-status"></span>
+            </div>
+            <p class="bench-note">Each frame is a separate image (~10–15s) and costs <b>200 credits</b>. With the default 1000 credits that's about 5 frames — generation stops automatically when you run out. Frames stream in as they finish.</p>
+          </div>
+
+          <div id="spResults" class="sprite-results"></div>
+
+          <div id="spAnimator" class="animator" hidden>
+            <div class="animator-canvas-wrap">
+              <canvas id="spCanvas" width="256" height="256"></canvas>
+            </div>
+            <div class="animator-controls">
+              <label class="field narrow">
+                <span>Preview animation</span>
+                <select id="spPlaySelect"></select>
+              </label>
+              <label class="field narrow">
+                <span>FPS: <b id="spFpsVal">8</b></span>
+                <input id="spFps" type="range" min="1" max="24" value="8" />
+              </label>
+              <button id="spPlayPause" class="ghost-btn">⏸ Pause</button>
+              <div class="dl-buttons">
+                <button id="spDlSheet" class="ghost-btn">⬇ Sprite sheet (.png)</button>
+                <button id="spDlZip" class="ghost-btn">⬇ All frames (.zip)</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- HTML Preview tab -->
+        <section class="tab-panel" data-panel="preview" hidden>
+          <p class="bench-note">Paste HTML (or click <b>▶ Play</b> on any HTML code block in chat) and run it in a sandboxed frame. Great for testing little games and canvas demos.</p>
+          <textarea id="htmlInput" class="html-input" spellcheck="false" placeholder="<!DOCTYPE html>&#10;<html>...</html>"></textarea>
+          <div class="preview-actions">
+            <button id="htmlRun" class="primary-btn">▶ Run</button>
+            <button id="htmlDownload" class="ghost-btn">⬇ Download .html</button>
+            <button id="htmlReload" class="ghost-btn">↻ Reload</button>
+          </div>
+          <iframe id="htmlFrame" class="html-frame" sandbox="allow-scripts allow-modals allow-pointer-lock" title="HTML preview"></iframe>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- API access modal -->
+  <div id="apiModal" class="modal-overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="apiTitle">
+      <header class="modal-head">
+        <div>
+          <h2 id="apiTitle">API access</h2>
+          <p class="modal-sub">Use <strong>GPT-5.6</strong> from your own code. OpenAI-compatible — point any OpenAI SDK at the base URL below.</p>
+        </div>
+        <button id="apiClose" class="icon-btn" aria-label="Close">✕</button>
+      </header>
+
+      <div class="modal-body">
+        <div class="api-field">
+          <label>Base URL</label>
+          <div class="api-copy-row">
+            <input id="apiBaseUrl" type="text" readonly value="…" />
+            <button class="ghost-btn" data-copy="apiBaseUrl">Copy</button>
+          </div>
+        </div>
+
+        <div class="api-field">
+          <label>Model</label>
+          <div class="api-copy-row">
+            <input id="apiModel" type="text" readonly value="gpt-5.6" />
+            <button class="ghost-btn" data-copy="apiModel">Copy</button>
+          </div>
+        </div>
+
+        <div class="api-field">
+          <label>API key <span class="api-hint">— shareable; anyone can use it</span></label>
+          <div class="api-copy-row">
+            <input id="apiKey" type="text" readonly value="Generating…" />
+            <button class="ghost-btn" data-copy="apiKey">Copy</button>
+            <button id="apiRegen" class="primary-btn" title="Generate a new key">↻ New key</button>
+          </div>
+        </div>
+
+        <p class="bench-note">Keys are generated on the spot and stored server-side, so the same key keeps working and other people can use it too. Each call runs with the full GPT-5.6 tuning + identity. Heads-up: every key shares this server's upstream quota.</p>
+
+        <div class="api-field">
+          <label>Quick start</label>
+          <pre class="api-snippet"><code id="apiSnippet"></code></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="zip.js"></script>
+  <script src="studio.js"></script>
+  <script src="api.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

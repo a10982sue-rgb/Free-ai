@@ -1,0 +1,29 @@
+# Render blueprint — deploy Free AI (GPT-5.6) as a web service.
+# 1. Push this repo to GitHub.
+# 2. On render.com: New + → Blueprint → pick this repo. Render reads this file.
+# 3. Fill in the two secret values (marked sync:false) when prompted.
+# Render injects PORT automatically; server.js already reads process.env.PORT.
+services:
+  - type: web
+    name: free-ai-gpt56
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    envVars:
+      - key: AI_API_KEY
+        sync: false            # set your chat key in the Render dashboard
+      - key: AI_BASE_URL
+        value: https://api.bluesminds.com/v1
+      - key: AI_MODEL
+        value: gpt-5.5
+      - key: IMAGE_API_KEY
+        sync: false            # set your nanobanana key in the Render dashboard
+      - key: IMAGE_BASE_URL
+        value: https://api.nanobananaapi.ai/api/v1/nanobanana
+      - key: IMAGE_MODEL
+        value: nanobanana
+      - key: START_CREDITS
+        value: "1000"
+      - key: IMAGE_COST
+        value: "200"
