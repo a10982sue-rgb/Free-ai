@@ -754,17 +754,19 @@ app.post('/v1/responses', async (req, res) => {
 
   let stopped = false;
   let liveCtrl = null;
-  res.on('close', () => { stopped = true; if (!res.writableEnded && liveCtrl) liveCtrl.abort(); });
 
-  const up = await connectUpstream(payload, (c) => { liveCtrl = c; }, () => stopped);
-  if (stopped) return;
-  if (!up.ok) return res.status(502).json({ error: { message: up.error || 'upstream failed', type: 'api_error' } });
-
-  // ---- translate streamed chat-completions into Responses SSE events ----
+  // Open the SSE stream IMMEDIATELY (before talking to the upstream) and emit a
+  // heartbeat comment every 10s. This keeps proxies (Render/Cloudflare) from
+  // closing the connection as "idle" while the model is still thinking, which
+  // showed up in Codex as "Stream disconnected before completion: terminated".
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
+  const heartbeat = setInterval(() => { if (!res.writableEnded) res.write(': keep-alive\n\n'); }, 10000);
+  const stop = () => { stopped = true; clearInterval(heartbeat); };
+  res.on('close', () => { stop(); if (!res.writableEnded && liveCtrl) liveCtrl.abort(); });
 
   let seq = 0;
   const send = (type, obj) => {
@@ -784,6 +786,14 @@ app.post('/v1/responses', async (req, res) => {
 
   send('response.created', { response: baseResponse() });
   send('response.in_progress', { response: baseResponse() });
+
+  const up = await connectUpstream(payload, (c) => { liveCtrl = c; }, () => stopped);
+  if (stopped) { clearInterval(heartbeat); return; }
+  if (!up.ok) {
+    send('response.failed', { response: { ...baseResponse(), status: 'failed', error: { code: 'upstream_error', message: up.error || 'upstream failed' } } });
+    clearInterval(heartbeat);
+    return res.end();
+  }
 
   // State while consuming the upstream stream.
   let nextIndex = 0;
@@ -848,13 +858,14 @@ app.post('/v1/responses', async (req, res) => {
       }
     }
   } catch (err) {
+    clearInterval(heartbeat);
     if (!stopped) {
       send('response.failed', { response: { ...baseResponse(), status: 'failed', error: { code: 'stream_error', message: err.message } } });
       return res.end();
     }
     return;
   }
-  if (stopped) return;
+  if (stopped) { clearInterval(heartbeat); return; }
 
   // Close out the items and emit the final response.
   const output = [];
@@ -877,6 +888,7 @@ app.post('/v1/responses', async (req, res) => {
     : { input_tokens: 0, input_tokens_details: { cached_tokens: 0 }, output_tokens: 0, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 0 };
 
   send('response.completed', { response: { ...baseResponse(), status: 'completed', output: output.filter(Boolean), usage: respUsage } });
+  clearInterval(heartbeat);
   res.end();
 });
 
